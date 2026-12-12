@@ -12,7 +12,7 @@ from telegram import Document, ForceReply, PhotoSize, Update
 from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import ContextTypes
 
-from services import attendance, photo_storage
+from services import attendance, notifier, photo_storage
 from services.workcalendar import SESSION_LABEL
 
 log = logging.getLogger(__name__)
@@ -30,19 +30,22 @@ def _reject_text(el: attendance.Eligibility | attendance.IntakeResult) -> str:
     if k == "NOT_REGISTERED":
         return "Bạn chưa đăng ký. Gửi /start để đăng ký."
     if k == "PENDING":
-        return "⏳ Đăng ký của bạn đang chờ admin duyệt, chưa thể điểm danh."
+        return "⏳ Đăng ký của bạn đang chờ admin duyệt, chưa thể checkin."
     if k in ("REJECTED", "DISABLED"):
-        return "⛔ Bạn không được phép điểm danh."
+        return "⛔ Bạn không được phép checkin."
     if k == "NON_WORKING_DAY":
         why = f" ({el.holiday_name})" if el.holiday_name else ""
-        return f"📅 Hôm nay không phải ngày làm việc{why}, không điểm danh."
+        return f"📅 Ngày nghỉ theo lịch{why}, không checkin."
     if k == "DUPLICATE":
         return (
-            f"ℹ️ Bạn đã được ghi nhận điểm danh {SESSION_LABEL[el.session]} ngày "
+            f"ℹ️ Bạn đã được ghi nhận checkin {SESSION_LABEL[el.session]} ngày "
             f"{el.work_date:%d/%m}. Ảnh này được bỏ qua."
         )
-    if k == "ATTEMPTS_EXCEEDED":
-        return "⛔ Bạn đã gửi quá số lần cho phép trong buổi này. Vui lòng liên hệ admin."
+    if k == "PENDING_SALES_POINT_NAME":
+        return (
+            "⏳ Bạn đang có ảnh chờ nhập tên điểm bán. "
+            "Vui lòng hoàn tất trong 3 phút trước khi gửi ảnh mới."
+        )
     return "Không xử lý được ảnh này."
 
 
@@ -101,13 +104,15 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if settings.attendance_chat_ids and chat.id not in settings.attendance_chat_ids:
         return
     if msg.forward_origin is not None:
-        await msg.reply_text("⛔ Không nhận ảnh chuyển tiếp. Vui lòng gửi ảnh điểm danh trực tiếp.")
+        await msg.reply_text("⛔ Không nhận ảnh chuyển tiếp. Vui lòng gửi ảnh checkin trực tiếp.")
         return
 
     pre = await asyncio.to_thread(attendance.precheck, u.id, msg.date, settings.timezone)
     if pre.kind != "OK":
         await msg.reply_text(_reject_text(pre))
         return
+    if pre.cancelled:
+        await msg.reply_text(notifier.cancelled_message())
 
     if msg.photo:
         tg_obj, source = msg.photo[-1], "PHOTO"
@@ -164,11 +169,13 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         photo_storage.delete_temp(temp_path)
         await msg.reply_text(_reject_text(res))
         return
+    if res.cancelled:
+        await msg.reply_text(notifier.cancelled_message())
 
-    head = "🔁 Đã nhận ảnh gửi lại" if res.superseded_id else "📥 Đã nhận ảnh điểm danh"
+    head = "🔁 Đã nhận ảnh checkin tiếp theo" if res.superseded_id else "📥 Đã nhận ảnh checkin"
     text = (
         f"{head}: {SESSION_LABEL[res.session]}, ngày {res.work_date:%d/%m/%Y}.\n"
-        "Vui lòng nhập tên điểm bán."
+        "Nhập tên điểm bán để hoàn tất. Quá 3 phút không nhập sẽ hủy lượt checkin."
     )
     try:
         await msg.reply_text(

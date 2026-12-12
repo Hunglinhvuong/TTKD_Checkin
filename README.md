@@ -30,6 +30,7 @@ pytest                   # integration test chạy khi có TEST_DATABASE_URL (X�
 
 ## Giai đoạn 3 — Tiếp nhận điểm danh
 - `.env`: thêm `CLOUDINARY_*` (bắt buộc), `ATTENDANCE_CHAT_IDS` (khuyến nghị: ID group điểm danh), `UPLOAD_TMP_DIR`.
+- Mặc định check-in từ thứ Hai đến thứ Bảy. Chủ nhật nghỉ; admin có thể dùng `/holiday add|work|del` để override từng ngày.
 - Ngày nghỉ: `python -m scripts.seed_holidays 2027` (chỉ ngày dương lịch cố định). Tết, Giỗ Tổ, nghỉ bù: admin dùng
   `/holiday add|work|del|list` trong Telegram.
 - Ảnh upload lên Cloudinary dạng `authenticated` (không công khai); xem ảnh qua `photo_storage.signed_url()`.
@@ -55,6 +56,13 @@ Sau khi nhận ảnh, bot thông báo ngày/buổi check-in theo thời điểm 
 thời gian ảnh và nhập tên điểm bán, hệ thống mới hoàn tất và thông báo kết quả check-in. Check-in hợp lệ khi thời gian trên ảnh thuộc đúng buổi;
 không kiểm tra tọa độ GPS hoặc tính đúng giờ/muộn, trạng thái giờ giấc được để `NOT_EVALUATED`. Nếu OCR hoàn tất trước khi nhập tên, kết quả sẽ
 được gửi sau khi nhập tên; nếu nhập tên trước thì kết quả được gửi khi OCR hoàn tất.
+
+Trong giai đoạn thử nghiệm, mỗi ảnh cần nhập tên điểm bán trong vòng 3 phút. Khi đang chờ nhập tên, người dùng không được gửi ảnh tiếp theo.
+Nếu hết 3 phút, bot quét và soft-cancel lượt check-in, gửi thông báo rõ ràng vào Telegram rồi giữ lại lịch sử; sau đó người dùng có thể
+gửi ảnh mới trong cùng buổi.
+
+Sau khi hoàn tất nhập tên, người dùng có thể gửi nhiều ảnh trong cùng ngày/buổi. Mỗi ảnh tạo một lượt check-in riêng. Dashboard phân tách:
+`Số lượt ghé` là tổng check-in active; `Độ phủ buổi` đếm số cặp nhân viên/ngày/buổi có ít nhất một check-in.
 
 ## Giai đoạn 6 — Dashboard (Streamlit Cloud)
 - **Xem: không cần đăng nhập**. Khi đưa lên mạng, mọi người có thể xem tên, ảnh và tọa độ nhân viên; chỉ triển khai công khai nếu bạn chấp nhận việc này.

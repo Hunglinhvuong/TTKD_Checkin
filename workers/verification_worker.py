@@ -64,6 +64,15 @@ def _notify_checkin(settings: Settings, result: attendance.CheckinCompletion) ->
     )
 
 
+def _notify_cancelled(settings: Settings, result: attendance.CancelledCheckin) -> None:
+    notifier.reply(
+        settings.bot_token,
+        result.telegram_chat_id,
+        result.telegram_message_id,
+        notifier.cancelled_message(),
+    )
+
+
 def run_worker(settings: Settings) -> int:
     settings.require("ocr_space_api_key")
     init_pool(settings)
@@ -104,6 +113,8 @@ def run_worker(settings: Settings) -> int:
                         next_local_cleanup = time.time() + 24 * 60 * 60
                 try:
                     if time.monotonic() >= next_checkin_sweep:
+                        for cancelled in attendance.cancel_expired_pending_checkins():
+                            _notify_cancelled(settings, cancelled)
                         for completed in attendance.complete_pending_checkins(settings.timezone):
                             _notify_checkin(settings, completed)
                         next_checkin_sweep = time.monotonic() + 10

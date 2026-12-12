@@ -44,3 +44,7 @@ def checkin_message(
     if final_status == "VALID":
         return f"✅ Check-in hợp lệ. Điểm bán: {sales_point_name}."
     return "❌ Check-in không hợp lệ." + resend
+
+
+def cancelled_message() -> str:
+    return "⏱️ Đã hủy lượt check-in vì không nhập tên điểm bán trong 3 phút. Vui lòng gửi lại ảnh nếu cần."

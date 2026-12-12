@@ -24,4 +24,4 @@ def is_working_day(d: date, override: dict | None) -> bool:
     """override là dòng holiday_calendar (nếu có): is_working_day=False là ngày nghỉ, True là ngày làm ngoại lệ."""
     if override is not None:
         return bool(override["is_working_day"])
-    return d.weekday() < 5
+    return d.weekday() < 6

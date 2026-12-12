@@ -25,10 +25,10 @@ def render() -> None:
     for session in ("MORNING", "AFTERNOON"):
         st.subheader(f"Buổi {SESSION[session].lower()} · {d:%d/%m/%Y}")
         by = ov["sessions"][session]
-        cols = st.columns(6)
-        for col, key in zip(cols, ("VALID", "LATE", "REJECTED", "PENDING_REVIEW", "RECEIVED")):
+        cols = st.columns(7)
+        for col, key in zip(cols, ("VALID", "LATE", "REJECTED", "PENDING_REVIEW", "RECEIVED", "CANCELLED")):
             col.metric(FINAL[key], by.get(key, 0))
-        cols[5].metric("Thiếu điểm danh", ov["missing"][session] if ov["working"] else "—")
+        cols[6].metric("Thiếu điểm danh", ov["missing"][session] if ov["working"] else "—")
     st.caption("Thiếu điểm danh = nhân viên đã duyệt chưa có ảnh trong buổi (buổi đang diễn ra sẽ còn thay đổi).")
 
     st.subheader("14 ngày gần nhất")

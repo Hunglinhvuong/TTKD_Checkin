@@ -1,4 +1,4 @@
-"""Tiếp nhận điểm danh: kiểm tra quyền/ngày/buổi, chống ghi trùng bằng transaction + unique constraint."""
+"""Tiếp nhận điểm danh: kiểm tra quyền/ngày/buổi và chống trùng tin nhắn bằng transaction."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,8 +9,9 @@ from repositories import attendance, audit, conversations, holidays, users
 from services import punctuality
 from services.workcalendar import is_working_day, session_for, to_local
 
-# Tối đa 3 ảnh gửi trong mỗi buổi, gồm cả ảnh đầu tiên.
-MAX_ATTEMPTS_PER_SESSION = 3
+# Giữ tối đa 3 lần gửi lại trong một chuỗi thay ảnh; không giới hạn check-in mới trong buổi.
+MAX_RESUBMISSION_ATTEMPTS = 3
+NAME_REQUEST_TIMEOUT_SECONDS = 3 * 60
 
 
 @dataclass(frozen=True)
@@ -29,13 +30,15 @@ class PhotoIntake:
 
 @dataclass(frozen=True)
 class Eligibility:
-    # NOT_REGISTERED | PENDING | REJECTED | DISABLED | NON_WORKING_DAY | DUPLICATE | ATTEMPTS_EXCEEDED | OK
+    # NOT_REGISTERED | PENDING | REJECTED | DISABLED | NON_WORKING_DAY |
+    # PENDING_SALES_POINT_NAME | DUPLICATE | OK
     kind: str
     user: dict | None = None
     work_date: date | None = None
     session: str | None = None
     holiday_name: str | None = None
     supersedes: int | None = None  # id bản ghi được phép thay thế bằng ảnh gửi lại
+    cancelled: CancelledCheckin | None = None
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,12 @@ class IntakeResult:
     photo: dict | None = None
     flagged: bool = False
     superseded_id: int | None = None
+    cancelled: CancelledCheckin | None = None
 
 
 @dataclass(frozen=True)
 class SalesPointNameResult:
-    kind: str  # NO_STATE | INVALID | COMPLETED | WAITING | NOT_FOUND
+    kind: str  # NO_STATE | INVALID | COMPLETED | WAITING | NOT_FOUND | EXPIRED | ALREADY_COMPLETED
     completion: CheckinCompletion | None = None
 
 
@@ -65,6 +69,12 @@ class CheckinCompletion:
     telegram_chat_id: int
     telegram_message_id: int
     sales_point_name: str
+
+
+@dataclass(frozen=True)
+class CancelledCheckin:
+    telegram_chat_id: int
+    telegram_message_id: int
 
 
 class _Duplicate(Exception):
@@ -82,19 +92,25 @@ def _check(conn, telegram_user_id: int, received_at: datetime, tz: str) -> Eligi
     override = holidays.get(conn, d)
     if not is_working_day(d, override):
         return Eligibility("NON_WORKING_DAY", user, d, session, override["name"] if override else None)
-    active = attendance.get_active_for_session(conn, user["id"], d, session)
+    active = attendance.get_latest_active_for_session(conn, user["id"], d, session)
     if active is None:
         return Eligibility("OK", user, d, session)
+    if active["sales_point_name"] is None:
+        cancelled = _cancel_pending_name_request(conn, active["id"])
+        active = attendance.get_latest_active_for_session(conn, user["id"], d, session)
+        if active is None:
+            return Eligibility("OK", user, d, session, cancelled=cancelled)
+        if cancelled is None and active["sales_point_name"] is None:
+            return Eligibility("PENDING_SALES_POINT_NAME", user, d, session)
     retryable_mismatch = {"CAPTURE_DATE_MISMATCH", "CAPTURE_SESSION_MISMATCH"}
     if (
         active["resubmit_allowed"]
         or active["final_status"] == "REJECTED"
         or retryable_mismatch.intersection(active["flags"])
     ):
-        if attendance.count_attempts(conn, user["id"], d, session) >= MAX_ATTEMPTS_PER_SESSION:
-            return Eligibility("ATTEMPTS_EXCEEDED", user, d, session)
-        return Eligibility("OK", user, d, session, supersedes=active["id"])
-    return Eligibility("DUPLICATE", user, d, session)
+        if attendance.count_resubmission_attempts(conn, active["id"]) < MAX_RESUBMISSION_ATTEMPTS:
+            return Eligibility("OK", user, d, session, supersedes=active["id"])
+    return Eligibility("OK", user, d, session)
 
 
 def precheck(telegram_user_id: int, received_at: datetime, tz: str) -> Eligibility:
@@ -108,6 +124,37 @@ def normalize_sales_point_name(raw_name: str | None) -> str | None:
         return None
     name = " ".join(raw_name.split())
     return name if 1 <= len(name) <= 200 else None
+
+
+def _cancel_pending_name_request(conn, record_id: int) -> CancelledCheckin | None:
+    record = attendance.cancel_pending_name_request(conn, record_id)
+    if record is None:
+        return None
+    user = users.get_by_id(conn, record["user_id"])
+    if user is not None:
+        conversations.clear_if_attendance_record(
+            conn, user["telegram_user_id"], record["telegram_chat_id"], record["id"]
+        )
+    audit.add(
+        conn,
+        action="ATTENDANCE_CHECKIN_CANCELLED",
+        entity_type="attendance_records",
+        entity_id=record["id"],
+        actor_type="SYSTEM",
+        new_value={
+            "final_status": "CANCELLED",
+            "cancelled_reason": "NAME_REQUEST_TIMEOUT",
+        },
+        reason="Không nhập tên điểm bán trong 3 phút",
+    )
+    return CancelledCheckin(record["telegram_chat_id"], record["telegram_message_id"])
+
+
+def cancel_expired_pending_checkins(limit: int = 100) -> list[CancelledCheckin]:
+    with get_conn() as conn:
+        records = attendance.list_expired_pending_name_requests(conn, limit)
+        results = [_cancel_pending_name_request(conn, record["id"]) for record in records]
+        return [result for result in results if result is not None]
 
 
 def complete_checkin(conn, record: dict, tz: str) -> CheckinCompletion | None:
@@ -138,8 +185,7 @@ def complete_checkin(conn, record: dict, tz: str) -> CheckinCompletion | None:
 
     resubmit_allowed = (
         final_status == "REJECTED"
-        and attendance.count_attempts(conn, record["user_id"], record["attendance_date"], record["session"])
-        < MAX_ATTEMPTS_PER_SESSION
+        and attendance.count_resubmission_attempts(conn, record["id"]) < MAX_RESUBMISSION_ATTEMPTS
     )
     completed = attendance.complete_checkin(
         conn,
@@ -189,7 +235,24 @@ def submit_sales_point_name(
         if not isinstance(record_id, int):
             conversations.clear(conn, telegram_user_id, chat_id)
             return SalesPointNameResult("NOT_FOUND")
+        record = attendance.get_record_for_name_submission(conn, record_id, telegram_user_id)
+        if record is None:
+            conversations.clear(conn, telegram_user_id, chat_id)
+            return SalesPointNameResult("NOT_FOUND")
+        if record["cancelled_at"] is not None or record["final_status"] == "CANCELLED":
+            conversations.clear(conn, telegram_user_id, chat_id)
+            return SalesPointNameResult("EXPIRED")
+        if record["sales_point_name"] is not None:
+            conversations.clear(conn, telegram_user_id, chat_id)
+            return SalesPointNameResult("ALREADY_COMPLETED")
+
         record = attendance.set_sales_point_name(conn, record_id, telegram_user_id, name)
+        if record is None:
+            cancelled = _cancel_pending_name_request(conn, record_id)
+            conversations.clear(conn, telegram_user_id, chat_id)
+            if cancelled is not None:
+                return SalesPointNameResult("EXPIRED")
+            return SalesPointNameResult("NOT_FOUND")
         if record:
             audit.add(
                 conn,
@@ -215,8 +278,7 @@ def complete_pending_checkins(tz: str, limit: int = 100) -> list[CheckinCompleti
 
 
 def record_intake(intake: PhotoIntake, tz: str) -> IntakeResult:
-    """Một transaction: kiểm tra lại -> (đánh dấu bản ghi cũ bị thay thế nếu gửi lại) -> tạo bản ghi (unique chặn trùng)
-    -> ảnh -> job xác minh -> audit. Bản ghi/ảnh/log cũ không bị xóa hay ghi đè."""
+    """Một transaction: kiểm tra lại -> đánh dấu bản ghi cũ nếu gửi lại -> tạo bản ghi/ảnh/job/audit."""
     with get_conn() as conn:
         el = _check(conn, intake.telegram_user_id, intake.received_at, tz)
         if el.kind != "OK":
@@ -239,6 +301,7 @@ def record_intake(intake: PhotoIntake, tz: str) -> IntakeResult:
                     message_id=intake.message_id,
                     photo_id=intake.file_unique_id,
                     received_at=intake.received_at,
+                    name_request_timeout_seconds=NAME_REQUEST_TIMEOUT_SECONDS,
                 )
                 if record is None:  # thua cuộc đua với tin nhắn khác của cùng người/buổi (hoặc tin nhắn đã xử lý)
                     raise _Duplicate
@@ -248,8 +311,11 @@ def record_intake(intake: PhotoIntake, tz: str) -> IntakeResult:
                     intake.telegram_user_id,
                     intake.chat_id,
                     conversations.AWAITING_SALES_POINT_NAME,
-                    {"attendance_record_id": record["id"]},
-                    ttl_minutes=24 * 60,
+                    {
+                        "attendance_record_id": record["id"],
+                        "name_request_deadline_at": record["name_request_deadline_at"].isoformat(),
+                    },
+                    ttl_minutes=3,
                 )
 
                 if el.supersedes:
@@ -291,4 +357,7 @@ def record_intake(intake: PhotoIntake, tz: str) -> IntakeResult:
                 )
         except _Duplicate:
             return IntakeResult("DUPLICATE", el.user, el.work_date, el.session)
-        return IntakeResult("OK", el.user, el.work_date, el.session, None, record, photo, flagged, el.supersedes)
+        return IntakeResult(
+            "OK", el.user, el.work_date, el.session, None, record, photo, flagged, el.supersedes,
+            cancelled=el.cancelled,
+        )

@@ -6,7 +6,7 @@ from datetime import date
 SESSION = {"MORNING": "Sáng", "AFTERNOON": "Chiều"}
 FINAL = {
     "VALID": "Hợp lệ", "LATE": "Muộn", "REJECTED": "Từ chối",
-    "PENDING_REVIEW": "Chờ kiểm tra", "RECEIVED": "Chờ đánh giá",
+    "PENDING_REVIEW": "Chờ kiểm tra", "RECEIVED": "Chờ đánh giá", "CANCELLED": "Đã hủy",
 }
 VERIFICATION = {
     "PENDING": "Chờ xác minh", "PROCESSING": "Đang OCR", "VERIFIED_AUTHENTIC": "OCR đã đọc",

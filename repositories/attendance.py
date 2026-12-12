@@ -5,24 +5,17 @@ from datetime import date, datetime
 from psycopg import Connection
 
 
-def exists_for_session(conn: Connection, user_id: int, d: date, session: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM attendance_records WHERE user_id = %s AND attendance_date = %s AND session = %s "
-        "AND superseded_at IS NULL",
-        (user_id, d, session),
-    ).fetchone() is not None
-
-
 def insert_record(
     conn: Connection, *, user_id: int, d: date, session: str, chat_id: int, message_id: int,
-    photo_id: str, received_at: datetime,
+    photo_id: str, received_at: datetime, name_request_timeout_seconds: int,
 ) -> dict | None:
-    """ON CONFLICT DO NOTHING bao phủ cả (user, ngày, buổi) lẫn (chat, message). None nếu trùng."""
+    """ON CONFLICT DO NOTHING chặn telegram_chat_id + telegram_message_id trùng. None nếu trùng."""
     return conn.execute(
         "INSERT INTO attendance_records (user_id, attendance_date, session, telegram_chat_id, "
-        "telegram_message_id, photo_id, photo_received_at) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "telegram_message_id, photo_id, photo_received_at, name_request_deadline_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s)) "
         "ON CONFLICT DO NOTHING RETURNING *",
-        (user_id, d, session, chat_id, message_id, photo_id, received_at),
+        (user_id, d, session, chat_id, message_id, photo_id, received_at, name_request_timeout_seconds),
     ).fetchone()
 
 
@@ -57,8 +50,19 @@ def set_sales_point_name(
         "UPDATE attendance_records SET sales_point_name = %s "
         "WHERE id = %s AND user_id = "
         "(SELECT id FROM users WHERE telegram_user_id = %s) "
-        "AND sales_point_name IS NULL RETURNING *",
+        "AND sales_point_name IS NULL AND cancelled_at IS NULL "
+        "AND name_request_deadline_at > now() RETURNING *",
         (name, record_id, telegram_user_id),
+    ).fetchone()
+
+
+def get_record_for_name_submission(
+    conn: Connection, record_id: int, telegram_user_id: int
+) -> dict | None:
+    return conn.execute(
+        "SELECT r.* FROM attendance_records r JOIN users u ON u.id = r.user_id "
+        "WHERE r.id = %s AND u.telegram_user_id = %s FOR UPDATE",
+        (record_id, telegram_user_id),
     ).fetchone()
 
 
@@ -155,19 +159,58 @@ def set_temp_path(conn: Connection, photo_id: int, path: str) -> None:
     conn.execute("UPDATE attendance_photos SET temp_path = %s WHERE id = %s", (path, photo_id))
 
 
-def get_active_for_session(conn: Connection, user_id: int, d: date, session: str) -> dict | None:
+def get_latest_active_for_session(conn: Connection, user_id: int, d: date, session: str) -> dict | None:
     return conn.execute(
-        "SELECT id, resubmit_allowed, final_status, flags FROM attendance_records "
-        "WHERE user_id = %s AND attendance_date = %s AND session = %s AND superseded_at IS NULL",
+        "SELECT id, resubmit_allowed, final_status, flags, sales_point_name, "
+        "name_request_deadline_at, cancelled_at FROM attendance_records "
+        "WHERE user_id = %s AND attendance_date = %s AND session = %s "
+        "AND superseded_at IS NULL AND cancelled_at IS NULL "
+        "ORDER BY id DESC LIMIT 1",
         (user_id, d, session),
     ).fetchone()
 
 
-def count_attempts(conn: Connection, user_id: int, d: date, session: str) -> int:
-    """Số lần đã gửi ảnh trong ngày/buổi (gồm cả bản ghi đã bị thay thế)."""
+def list_expired_pending_name_requests(conn: Connection, limit: int = 100) -> list[dict]:
     return conn.execute(
-        "SELECT count(*) AS n FROM attendance_records WHERE user_id = %s AND attendance_date = %s AND session = %s",
-        (user_id, d, session),
+        "SELECT * FROM attendance_records "
+        "WHERE sales_point_name IS NULL AND cancelled_at IS NULL AND checkin_completed_at IS NULL "
+        "AND name_request_deadline_at <= now() "
+        "ORDER BY name_request_deadline_at LIMIT %s FOR UPDATE SKIP LOCKED",
+        (limit,),
+    ).fetchall()
+
+
+def cancel_pending_name_request(conn: Connection, record_id: int) -> dict | None:
+    record = conn.execute(
+        "UPDATE attendance_records SET final_status = 'CANCELLED', "
+        "verification_status = 'CANCELLED', cancelled_at = now(), "
+        "cancelled_reason = 'NAME_REQUEST_TIMEOUT', processed_at = now(), "
+        "checkin_completed_at = now(), resubmit_allowed = FALSE "
+        "WHERE id = %s AND sales_point_name IS NULL AND cancelled_at IS NULL "
+        "AND checkin_completed_at IS NULL AND name_request_deadline_at <= now() "
+        "RETURNING *",
+        (record_id,),
+    ).fetchone()
+    if record is None:
+        return None
+    conn.execute(
+        "UPDATE verification_jobs SET status = 'DONE', last_error = 'CHECKIN_CANCELLED', "
+        "locked_by = NULL, locked_at = NULL "
+        "WHERE attendance_record_id = %s AND status IN ('QUEUED', 'RUNNING')",
+        (record_id,),
+    )
+    return record
+
+
+def count_resubmission_attempts(conn: Connection, record_id: int) -> int:
+    """Đếm số bản ghi trong chuỗi thay ảnh của record_id, không đếm check-in mới trong buổi."""
+    return conn.execute(
+        "WITH RECURSIVE chain(id) AS ("
+        " SELECT id FROM attendance_records WHERE id = %s "
+        " UNION ALL "
+        " SELECT r.id FROM attendance_records r JOIN chain c ON r.superseded_by = c.id"
+        ") SELECT count(*) AS n FROM chain",
+        (record_id,),
     ).fetchone()["n"]
 
 

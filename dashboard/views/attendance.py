@@ -16,7 +16,8 @@ STATISTICS_COLUMNS = {
     "full_name": "Nhân viên",
     "working_days": "Số ngày làm việc",
     "work_sessions": "Số buổi làm việc",
-    "attended_sessions": "Số buổi điểm danh",
+    "checkin_visits": "Số lượt ghé",
+    "attended_sessions": "Độ phủ buổi",
     "missing": "Số buổi không điểm danh",
 }
 

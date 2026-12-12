@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from database.connection import get_conn
 from repositories import admins, audit, attendance
-from services.attendance import MAX_ATTEMPTS_PER_SESSION
+from services.attendance import MAX_RESUBMISSION_ATTEMPTS
 
 DECISIONS = {"VALID": "ON_TIME", "LATE": "LATE", "REJECTED": None}  # decision -> punctuality_status (None: giữ nguyên)
 
@@ -45,8 +45,7 @@ def resolve(admin_telegram_id: int, record_id: int, decision: str, reason: str) 
         punct = DECISIONS[decision] or rec["punctuality_status"]
         resubmit = (
             decision == "REJECTED"
-            and attendance.count_attempts(conn, rec["user_id"], rec["attendance_date"], rec["session"])
-            < MAX_ATTEMPTS_PER_SESSION
+            and attendance.count_resubmission_attempts(conn, rec["id"]) < MAX_RESUBMISSION_ATTEMPTS
         )
         conn.execute(
             "UPDATE attendance_records SET final_status = %s, punctuality_status = %s, resubmit_allowed = %s, "

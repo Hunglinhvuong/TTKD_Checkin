@@ -98,6 +98,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             point_name.completion.sales_point_name,
         ))
         return
+    if point_name.kind == "EXPIRED":
+        await msg.reply_text(
+            "⏱️ Đã hết 3 phút để nhập tên điểm bán. Lượt check-in này đã bị hủy; "
+            "vui lòng gửi lại ảnh nếu cần check-in."
+        )
+        return
+    if point_name.kind == "ALREADY_COMPLETED":
+        await msg.reply_text("Tên điểm bán đã được ghi cho lượt check-in này.")
+        return
     if point_name.kind in ("COMPLETED", "WAITING"):
         return
     if point_name.kind == "NOT_FOUND":

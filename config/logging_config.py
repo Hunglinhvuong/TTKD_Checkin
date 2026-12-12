@@ -40,5 +40,5 @@ def setup_logging(level: str = "INFO", log_dir: Path | None = None) -> None:
         h.setFormatter(fmt)
         h.addFilter(RedactFilter())
         root.addHandler(h)
-    for noisy in ("psycopg.pool", "httpx", "httpcore"):  # httpx log URL chứa bot token
+    for noisy in ("psycopg.pool", "httpx", "httpcore", "apscheduler"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

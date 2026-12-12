@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
@@ -13,7 +14,7 @@ from bot.handlers import registration as h
 from bot.handlers import review as review_h
 from config.settings import Settings
 from database.connection import close_pool, init_pool
-from services import photo_storage
+from services import attendance, notifier, photo_storage
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,27 @@ async def _retry_uploads(context: ContextTypes.DEFAULT_TYPE) -> None:
     n = await asyncio.to_thread(photo_storage.retry_pending)
     if n:
         log.info("Retry upload: thành công %d ảnh", n)
+
+
+async def _expire_pending_name_requests(context: ContextTypes.DEFAULT_TYPE) -> None:
+    cancelled = await asyncio.to_thread(attendance.cancel_expired_pending_checkins)
+    if cancelled:
+        log.info("Đã hủy %d lượt check-in hết thời gian nhập tên", len(cancelled))
+    for result in cancelled:
+        try:
+            await context.bot.send_message(
+                result.telegram_chat_id,
+                notifier.cancelled_message(),
+                reply_to_message_id=result.telegram_message_id,
+                allow_sending_without_reply=True,
+            )
+        except TelegramError as exc:
+            log.warning(
+                "Không gửi được thông báo hủy check-in: chat_id=%s message_id=%s error_type=%s",
+                result.telegram_chat_id,
+                result.telegram_message_id,
+                type(exc).__name__,
+            )
 
 
 def run_bot(settings: Settings) -> None:
@@ -83,6 +105,12 @@ def run_bot(settings: Settings) -> None:
 
     if app.job_queue is not None:
         app.job_queue.run_repeating(_retry_uploads, interval=300, first=60, name="retry_uploads")
+        app.job_queue.run_repeating(
+            _expire_pending_name_requests,
+            interval=20,
+            first=20,
+            name="expire_pending_name_requests",
+        )
     else:
         log.warning("Thiếu job-queue: cài 'python-telegram-bot[job-queue]' để bật retry upload tự động")
 

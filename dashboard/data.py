@@ -41,7 +41,8 @@ def missing_users(d: date, session: str, tz: str) -> list[dict]:
         "SELECT u.id, u.full_name, u.telegram_user_id FROM users u WHERE u.status = 'APPROVED' "
         "AND (u.approved_at IS NULL OR u.approved_at < %s) "
         "AND NOT EXISTS (SELECT 1 FROM attendance_records r WHERE r.user_id = u.id "
-        "AND r.attendance_date = %s AND r.session = %s AND r.superseded_at IS NULL) ORDER BY u.full_name",
+        "AND r.attendance_date = %s AND r.session = %s "
+        "AND r.superseded_at IS NULL AND r.cancelled_at IS NULL) ORDER BY u.full_name",
         (end, d, session),
     )
 
@@ -136,7 +137,7 @@ def sales_point_map_rows(
 
 
 def attendance_statistics(d1: date, d2: date, tz: str) -> list[dict]:
-    """Thống kê các buổi làm việc dự kiến và kết quả điểm danh theo nhân viên."""
+    """Thống kê tổng lượt ghé và độ phủ buổi theo nhân viên."""
     _, end = _day_bounds(d2, d2, tz)
     users = _read(
         "SELECT id, full_name, approved_at FROM users "
@@ -165,11 +166,12 @@ def attendance_statistics(d1: date, d2: date, tz: str) -> list[dict]:
     records = []
     if working_dates:
         records = _read(
-            "SELECT r.user_id, count(*) AS sessions "
+            "SELECT r.user_id, count(*) AS checkin_visits, "
+            "count(DISTINCT (r.attendance_date, r.session)) AS attended_sessions "
             "FROM attendance_records r JOIN users u ON u.id = r.user_id "
             "WHERE r.user_id = ANY(%s) AND r.attendance_date = ANY(%s) "
             "AND r.attendance_date >= (u.approved_at AT TIME ZONE %s)::date "
-            "AND r.superseded_at IS NULL GROUP BY r.user_id",
+            "AND r.cancelled_at IS NULL GROUP BY r.user_id",
             (user_ids, working_dates, tz),
         )
     records_by_user = {row["user_id"]: row for row in records}
@@ -184,8 +186,9 @@ def attendance_statistics(d1: date, d2: date, tz: str) -> list[dict]:
             "full_name": user["full_name"],
             "working_days": working_days,
             "work_sessions": expected_sessions,
-            "attended_sessions": attendance.get("sessions", 0),
-            "missing": max(0, expected_sessions - attendance.get("sessions", 0)),
+            "checkin_visits": attendance.get("checkin_visits", 0),
+            "attended_sessions": attendance.get("attended_sessions", 0),
+            "missing": max(0, expected_sessions - attendance.get("attended_sessions", 0)),
         })
     return result
 

@@ -34,3 +34,13 @@ def clear(conn: Connection, telegram_user_id: int, chat_id: int) -> int:
         "DELETE FROM conversation_states WHERE telegram_user_id = %s AND telegram_chat_id = %s",
         (telegram_user_id, chat_id),
     ).rowcount
+
+
+def clear_if_attendance_record(
+    conn: Connection, telegram_user_id: int, chat_id: int, record_id: int
+) -> int:
+    return conn.execute(
+        "DELETE FROM conversation_states WHERE telegram_user_id = %s AND telegram_chat_id = %s "
+        "AND state = %s AND data->>'attendance_record_id' = %s",
+        (telegram_user_id, chat_id, AWAITING_SALES_POINT_NAME, str(record_id)),
+    ).rowcount

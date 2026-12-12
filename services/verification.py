@@ -30,7 +30,7 @@ class ClaimedJob:
 
 @dataclass(frozen=True)
 class Completion:
-    kind: str  # FINAL | RETRY
+    kind: str  # FINAL | RETRY | CANCELLED
     verification_status: str
     final_status: str | None
     reason: str | None = None
@@ -108,6 +108,14 @@ def complete(
     """Ghi kết quả OCR; chỉ kiểm tra buổi, không chấm vị trí hoặc đúng giờ/muộn."""
     with get_conn() as conn:
         record = repo.get_record(conn, job.record_id, for_update=True)
+
+        if record["cancelled_at"] is not None:
+            repo.finish_job(conn, job.job_id, "DONE", "CHECKIN_CANCELLED")
+            repo.finish_log(
+                conn, job.log_id, status="CANCELLED", result_text=None,
+                error="CHECKIN_CANCELLED", parsed=None,
+            )
+            return Completion("CANCELLED", "CANCELLED", "CANCELLED")
 
         if outcome.status == "AUTOMATION_ERROR" and job.attempts < job.max_attempts:
             repo.finish_log(conn, job.log_id, status="AUTOMATION_ERROR", result_text=outcome.result_text,
