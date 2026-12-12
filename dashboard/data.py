@@ -50,15 +50,23 @@ def missing_users(d: date, session: str, tz: str) -> list[dict]:
 def overview(d: date, tz: str) -> dict:
     users = {r["status"]: r["n"] for r in _read("SELECT status, count(*) AS n FROM users GROUP BY status")}
     sessions: dict[str, dict[str, int]] = {s: {} for s in SESSIONS}
+    checkins: dict[str, dict[str, int]] = {s: {"users": 0, "visits": 0} for s in SESSIONS}
     for r in _read(
         "SELECT session, final_status, count(*) AS n FROM attendance_records WHERE attendance_date = %s AND superseded_at IS NULL "
         "GROUP BY session, final_status", (d,),
     ):
         sessions[r["session"]][r["final_status"]] = r["n"]
+    for r in _read(
+        "SELECT session, count(DISTINCT user_id) AS users, count(*) AS visits "
+        "FROM attendance_records WHERE attendance_date = %s AND superseded_at IS NULL AND cancelled_at IS NULL "
+        "GROUP BY session", (d,),
+    ):
+        checkins[r["session"]] = {"users": r["users"], "visits": r["visits"]}
     working, _ = working_day_info(d)
     return {
         "users": users,
         "sessions": sessions,
+        "checkins": checkins,
         "working": working,
         "missing": {s: (len(missing_users(d, s, tz)) if working else 0) for s in SESSIONS},
         "pending_review": _read("SELECT count(*) AS n FROM attendance_records WHERE final_status = 'PENDING_REVIEW'")[0]["n"],
