@@ -16,18 +16,18 @@ STATISTICS_COLUMNS = {
     "full_name": "Nhân viên",
     "working_days": "Số ngày làm việc",
     "work_sessions": "Số buổi làm việc",
-    "checkin_visits": "Số lượt ghé",
-    "attended_sessions": "Độ phủ buổi",
-    "missing": "Số buổi không điểm danh",
+    "checkin_visits": "Số lượt checkin",
+    "attended_sessions": "Số buổi có checkin",
+    "missing": "Số buổi không checkin",
 }
 
 
 def render() -> None:
     common.show_flash()
-    st.title("✅ Điểm danh")
+    st.title("✅ checkin")
     tz = common.tz()
     today = data.local_today(tz)
-    tab_list, tab_missing, tab_statistics = st.tabs(["Danh sách", "Thiếu điểm danh", "Thống kê"])
+    tab_list, tab_missing, tab_statistics = st.tabs(["Danh sách", "Thiếu checkin", "Thống kê"])
 
     with tab_list:
         users = common.cached(data.users_basic)()
@@ -76,7 +76,7 @@ def render() -> None:
             st.info(f"{WEEKDAY[d.weekday()]} {d:%d/%m/%Y} không phải ngày làm việc" + (f" ({why})." if why else "."))
         else:
             missing = common.cached(data.missing_users)(d, session, tz)
-            st.metric("Số nhân viên chưa điểm danh", len(missing))
+            st.metric("Số nhân viên chưa checkin", len(missing))
             if missing:
                 st.dataframe(pd.DataFrame(missing).rename(columns={"full_name": "Nhân viên", "telegram_user_id": "Telegram ID"})
                              .drop(columns=["id"]), use_container_width=True, hide_index=True)
